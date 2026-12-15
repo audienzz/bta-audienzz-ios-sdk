@@ -33,8 +33,11 @@ targets: [
 
 ### CocoaPods
 
+CocoaPods Trunk became read-only in December 2026 and no longer accepts new
+versions, so install from the tagged git source (bump `:tag` to the version you want):
+
 ```ruby
-pod 'BtaAudienzz'
+pod 'BtaAudienzz', :git => 'https://github.com/audienzz/bta-audienzz-ios-sdk.git', :tag => '0.1.17'
 ```
 
 ---
