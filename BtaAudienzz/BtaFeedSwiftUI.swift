@@ -36,6 +36,7 @@ public struct BtaFeedSwiftUI: UIViewRepresentable {
     var reloadToken: AnyHashable? = nil
     var isLoadingHolderEnabled: Bool = true
     var fontStyleUrls: [String] = BtaFeedView.defaultFontStyleUrls
+    var lazyLoad: Bool = true
     var onArticleClick: ((ArticleClickPayload) -> Bool)?
     var onAdClick: ((AdClickPayload) -> Bool)?
     var onFeedLoaded: (() -> Void)?
@@ -75,7 +76,8 @@ public struct BtaFeedSwiftUI: UIViewRepresentable {
                 mockAds: mockAds,
                 isDarkMode: isDarkMode,
                 isLoadingHolderEnabled: isLoadingHolderEnabled,
-                fontStyleUrls: fontStyleUrls
+                fontStyleUrls: fontStyleUrls,
+                lazyLoad: lazyLoad
             )
             return
         }
@@ -175,6 +177,13 @@ public extension BtaFeedSwiftUI {
     /// fonts are usable inside the feed's Shadow DOM (needed for custom fonts on Android).
     func fontStyleUrls(_ urls: [String]) -> Self {
         var copy = self; copy.fontStyleUrls = urls; return copy
+    }
+
+    /// When `true` (default), the feed's content (and its ad auction) only loads once it scrolls
+    /// to within ~1 screen of the viewport, so a feed far below the article doesn't count ad
+    /// impressions while off screen. Set `false` to load the feed eagerly.
+    func lazyLoad(_ enabled: Bool) -> Self {
+        var copy = self; copy.lazyLoad = enabled; return copy
     }
 
     func onArticleClick(_ action: @escaping (ArticleClickPayload) -> Bool) -> Self {

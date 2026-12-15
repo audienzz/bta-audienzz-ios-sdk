@@ -58,8 +58,16 @@ public final class BtaFeedView: UIView {
         let isDarkMode: Bool?
         let isLoadingHolderEnabled: Bool
         let fontStyleUrls: [String]
+        let lazyLoad: Bool
     }
     private var lastLoadParams: LoadParams?
+
+    /// When non-nil, a fresh ``load(...)`` has been deferred because the feed is not yet within
+    /// ``lazyLoadMarginScreens`` screens of the viewport. The WebView content (which runs the feed's
+    /// ad auction and fires impressions on load) is not loaded until the user scrolls near it, so a
+    /// feed far below the article doesn't burn impressions while off screen. Committed from the
+    /// viewability timer by ``commitPendingLoadIfVisible()``.
+    private var pendingLoadParams: LoadParams?
 
     /// While > 0, a ``reload()`` is in progress and the view height must not shrink below
     /// this value — it holds the pre-reload height so the feed doesn't collapse to ~0 while
@@ -110,6 +118,11 @@ public final class BtaFeedView: UIView {
     /// Max time the loading spinner shows before collapsing if no content arrives.
     private static let loadingTimeout: TimeInterval = 10
 
+    /// How close (in multiples of the screen height) the feed must be to the viewport before a lazy
+    /// load is committed. 1.0 ⇒ the feed loads once it is within one screen of the visible area, so
+    /// content is ready by the time the user scrolls it into view.
+    private static let lazyLoadMarginScreens: CGFloat = 1.0
+
     private var viewabilityTimer: Timer?
     private var bridge: BtaJsBridge?
 
@@ -155,6 +168,11 @@ public final class BtaFeedView: UIView {
     ///     document level so the fonts are usable inside the feed's Shadow DOM. Defaults to the
     ///     standard AdConsole fonts (``defaultFontStyleUrls``); pass your own URLs to override, or
     ///     an empty array to disable.
+    ///   - lazyLoad: When `true` (default), the feed's content (and therefore its ad auction and
+    ///     impressions) is only loaded once the view scrolls to within ~1 screen of the viewport.
+    ///     Because the BTA feed renders as a single full-height WebView, loading it while it is far
+    ///     below the article would count every ad as seen immediately; deferring the load until it
+    ///     is near the viewport avoids that. Set `false` to restore the old eager-load behavior.
     public func load(
         btaFeedId: String,
         pageUrl: String,
@@ -163,7 +181,8 @@ public final class BtaFeedView: UIView {
         mockAds: Bool = false,
         isDarkMode: Bool? = nil,
         isLoadingHolderEnabled: Bool = true,
-        fontStyleUrls: [String] = BtaFeedView.defaultFontStyleUrls
+        fontStyleUrls: [String] = BtaFeedView.defaultFontStyleUrls,
+        lazyLoad: Bool = true
     ) {
         // destroy() (called from viewWillDisappear) removes the consent observer, so restart it on
         // every load() — otherwise consent changes stop reaching the WebView after the first return.
@@ -189,7 +208,7 @@ public final class BtaFeedView: UIView {
         isRecovering = false // a fresh, user-initiated load supersedes any recovery
         returnGrowGuardActive = false // ...and supersedes the return grow-guard
         performLoad(
-            LoadParams(btaFeedId: btaFeedId, pageUrl: pageUrl, debug: debug, mockRecommendations: mockRecommendations, mockAds: mockAds, isDarkMode: isDarkMode, isLoadingHolderEnabled: isLoadingHolderEnabled, fontStyleUrls: fontStyleUrls),
+            LoadParams(btaFeedId: btaFeedId, pageUrl: pageUrl, debug: debug, mockRecommendations: mockRecommendations, mockAds: mockAds, isDarkMode: isDarkMode, isLoadingHolderEnabled: isLoadingHolderEnabled, fontStyleUrls: fontStyleUrls, lazyLoad: lazyLoad),
             resetHeight: true
         )
     }
@@ -288,6 +307,30 @@ public final class BtaFeedView: UIView {
         lastLoadParams = params
         viewableImpressionFired = false
         feedLoadedFired = false
+
+        BtaEventTracker.shared.track(BtaEvent(type: .pageView, btaFeedId: params.btaFeedId))
+
+        // The viewability timer also drives the lazy-load commit, so start it before any defer.
+        startViewabilityTimer()
+
+        // Lazy load: on a fresh load, if the feed is not yet within ~1 screen of the viewport,
+        // defer the actual WebView load (which runs the ad auction and fires impressions) until
+        // the user scrolls near it. A reload (resetHeight == false) is an in-place refresh of
+        // already-visible content, so it always loads immediately.
+        if resetHeight && params.lazyLoad && !isWithinLoadMargin() {
+            pendingLoadParams = params
+            reloadHeightFloor = 0
+            updateHeight(0)
+            return
+        }
+        pendingLoadParams = nil
+        commitLoad(params, resetHeight: resetHeight)
+    }
+
+    /// Actually load the feed HTML into the WebView (runs the ad auction). Split from
+    /// ``performLoad(_:resetHeight:)`` so a lazy load can be deferred until the feed nears the viewport.
+    private func commitLoad(_ params: LoadParams, resetHeight: Bool) {
+        pendingLoadParams = nil
         // On a full load, show the loading state (reserved height + spinner) instead of
         // collapsing to 0 — unless the publisher opted out to show their own placeholder;
         // on a reload the floor (set by reload()) keeps the current height.
@@ -300,9 +343,6 @@ public final class BtaFeedView: UIView {
             }
         }
 
-        BtaEventTracker.shared.track(BtaEvent(type: .pageView, btaFeedId: params.btaFeedId))
-
-        startViewabilityTimer()
         rebuildBridge(btaFeedId: params.btaFeedId)
 
         let html = buildHTML(
@@ -328,6 +368,7 @@ public final class BtaFeedView: UIView {
 
     /// Release resources. Call from `viewWillDisappear` or the owning object's `deinit`.
     public func destroy() {
+        pendingLoadParams = nil
         stopViewabilityTimer()
         stopConsentObserver()
         // When navigating to an article, suppress in-progress resource loads being cancelled —
@@ -569,15 +610,38 @@ public final class BtaFeedView: UIView {
 
     // MARK: - Viewable impression
 
-    /// Polls visibility at 100 ms intervals until ≥50 % of the view is on screen.
+    /// Polls visibility at 100 ms intervals — to commit a deferred lazy load once the feed nears
+    /// the viewport, and to fire the viewable impression once ≥50 % of the view is on screen.
     private func startViewabilityTimer() {
         stopViewabilityTimer()
         viewabilityTimer = Timer.scheduledTimer(
             withTimeInterval: 0.1,
             repeats: true
         ) { [weak self] _ in
+            self?.commitPendingLoadIfVisible()
             self?.checkViewabilityAndTrack()
         }
+    }
+
+    /// Commit a deferred lazy load once the feed scrolls within ``lazyLoadMarginScreens`` screens
+    /// of the viewport. No-op if nothing is pending or the view is still too far away.
+    private func commitPendingLoadIfVisible() {
+        guard let params = pendingLoadParams, isWithinLoadMargin() else { return }
+        commitLoad(params, resetHeight: true)
+    }
+
+    /// Whether the feed is within ``lazyLoadMarginScreens`` screens of the visible viewport. Used
+    /// to decide when a lazy load is close enough to commit. Works even while the view is collapsed
+    /// to 0 height (before the feed loads): the view's top in the window is compared against the
+    /// window bounds expanded by one screen-height on each side.
+    private func isWithinLoadMargin() -> Bool {
+        guard let window else { return false }
+        let screenH = window.bounds.height
+        guard screenH > 0 else { return false }
+        let top = convert(CGPoint.zero, to: window).y
+        let viewH = max(bounds.height, 0)
+        let margin = screenH * Self.lazyLoadMarginScreens
+        return top <= screenH + margin && (top + viewH) >= -margin
     }
 
     private func stopViewabilityTimer() {
