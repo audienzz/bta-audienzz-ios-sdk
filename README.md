@@ -293,12 +293,35 @@ In SwiftUI, add the `.fontStyleUrls([...])` modifier.
 
 ---
 
+## Lazy loading
+
+The BTA feed renders as a single WebView sized to its full content height. If it loaded while
+still far below the article, every ad in it would count as an impression immediately — even
+though the reader has not scrolled to it. To prevent that, the feed's content (and therefore its
+ad auction) **loads only once the view scrolls to within ~1 screen of the viewport**, so content
+is ready by the time it comes into view. This is on by default.
+
+To restore the old behaviour and load the feed eagerly on `load()`, pass `lazyLoad: false`:
+
+```swift
+btaFeedView.load(
+    btaFeedId: "your-bta-feed-id",
+    pageUrl: "https://your-site.com/the-article",
+    lazyLoad: false
+)
+```
+
+In SwiftUI, add the `.lazyLoad(false)` modifier. `reload()` always refreshes immediately,
+regardless of this setting.
+
+---
+
 ## BtaFeedView API reference
 
 | Method / Property | Description |
 |-------------------|-------------|
 | `delegate: BtaFeedDelegate?` | Set or replace the event delegate |
-| `load(btaFeedId:pageUrl:debug:mockRecommendations:isDarkMode:isLoadingHolderEnabled:fontStyleUrls:)` | Load the feed. Call from `viewWillAppear` |
+| `load(btaFeedId:pageUrl:debug:mockRecommendations:mockAds:isDarkMode:isLoadingHolderEnabled:fontStyleUrls:lazyLoad:)` | Load the feed. Call from `viewWillAppear` |
 | `reload()` | Refresh content in place without collapsing the height. Replays the last `load()` params |
 | `destroy()` | Release resources. Call from `viewWillDisappear` |
 
@@ -314,6 +337,7 @@ In SwiftUI, add the `.fontStyleUrls([...])` modifier.
 | `.reloadToken(AnyHashable?)` | `AnyHashable?` | Change to a new value to refresh content in place without collapsing the height |
 | `.isLoadingHolderEnabled(Bool)` | `Bool` | Show the SDK's loading spinner (reserved height) on initial load; `false` to use your own placeholder |
 | `.fontStyleUrls([String])` | `[String]` | Font stylesheet URLs injected at the document level so custom fonts render inside the feed (parity with Android). Defaults to the standard AdConsole fonts; pass `[]` to disable |
+| `.lazyLoad(Bool)` | `Bool` | Load the feed (and run its ad auction) only once it scrolls to within ~1 screen of the viewport, so off-screen ads aren't counted as seen (default `true`); `false` loads eagerly |
 | `.onArticleClick { ArticleClickPayload -> Bool }` | closure | Return `false` for SDK default, `true` to handle yourself |
 | `.onAdClick { AdClickPayload -> Bool }` | closure | Return `false` for SDK default, `true` to handle yourself |
 | `.onFeedLoaded { }` | closure | Called when the feed widget initialises |
